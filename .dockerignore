@@ -1,0 +1,82 @@
+# Version control & CI/CD
+/.git
+/.gitignore
+/.github
+
+# Android app, Gradle & IDE files (not needed by FastAPI backend)
+/app
+/build
+/gradle
+/.gradle
+/.kotlin
+/.idea
+/.vscode
+/*.gradle.kts
+/gradle.properties
+*.iml
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# Gemma model training scripts, datasets & on-device model artifacts
+/gemma_training
+**/*.bin
+**/*.task
+**/*.gguf
+**/*.safetensors
+**/*.pt
+**/*.jsonl
+
+# Documentation & root non-backend files
+/Doc2
+/*.pdf
+/README.md
+/metadata.json
+/firebase.json
+/firebase-blueprint.json
+/firestore.rules
+/firestore.test.js
+
+# Backend dev, test & Postman files
+/backend/tests
+/backend/README.md
+/backend/.env.example
+/backend/*.postman_collection.json
+/backend/*.postman_environment.json
+
+# Python caches & virtual environments
+**/__pycache__
+**/*.py[cod]
+**/*$py.class
+**/.pytest_cache
+**/.venv
+**/venv
+**/.mypy_cache
+**/.ruff_cache
+
+# Secrets, environment files, keystores & local databases
+.env
+.env.*
+**/.env
+**/.env.*
+*.keystore
+*.keystore.base64
+*.jks
+debug.keystore
+**/*.pem
+**/*.p12
+**/*.key
+**/*-firebase-adminsdk-*.json
+**/serviceAccountKey.json
+**/service-account*.json
+**/*.db
+**/*.sqlite
+**/*.sqlite3
+
+# AI Studio, OS & log artifacts
+/.aistudio
+/.build-outputs
+**/.DS_Store
+Thumbs.db
+**/*.log

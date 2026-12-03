@@ -4,6 +4,7 @@ import html
 import logging
 import os
 import re
+import threading
 import time
 from collections import defaultdict, deque
 from dataclasses import dataclass
@@ -38,6 +39,8 @@ FIREBASE_CERTS_URL = (
 _bearer_scheme = HTTPBearer(auto_error=False)
 
 _CERT_CACHE: dict = {"certs": {}, "expires_at": 0.0}
+_CERT_CACHE_LOCK = threading.Lock()
+_CACHE_MAX_AGE_REGEX = re.compile(r"max-age=(\d+)", re.IGNORECASE)
 
 # Patterns blocked as XSS / script-injection or SQL-tautology probes in untrusted inputs
 _DANGEROUS_XSS_REGEX = re.compile(
@@ -154,16 +157,33 @@ def is_prompt_injection(query: str) -> bool:
     return any(pat in lower for pat in _PROMPT_INJECTION_PATTERNS)
 
 
-def _fetch_firebase_certs() -> dict[str, str]:
+def _fetch_firebase_certs(force_refresh: bool = False) -> dict[str, str]:
     now = time.time()
-    if _CERT_CACHE["certs"] and now < _CERT_CACHE["expires_at"]:
-        return _CERT_CACHE["certs"]
-    resp = httpx.get(FIREBASE_CERTS_URL, timeout=4.0)
-    resp.raise_for_status()
-    certs = resp.json()
-    _CERT_CACHE["certs"] = certs
-    _CERT_CACHE["expires_at"] = now + 3600.0
-    return certs
+    with _CERT_CACHE_LOCK:
+        if not force_refresh and _CERT_CACHE["certs"] and now < _CERT_CACHE["expires_at"]:
+            return _CERT_CACHE["certs"]
+        stale_certs = dict(_CERT_CACHE["certs"])
+
+    try:
+        resp = httpx.get(FIREBASE_CERTS_URL, timeout=httpx.Timeout(4.0, connect=2.5))
+        resp.raise_for_status()
+        certs = resp.json()
+        if not isinstance(certs, dict) or not certs:
+            raise ValueError("Empty Firebase certificate payload.")
+        ttl = 3600.0
+        cache_control = resp.headers.get("cache-control", "")
+        match = _CACHE_MAX_AGE_REGEX.search(cache_control)
+        if match:
+            ttl = float(max(300, min(3600, int(match.group(1)))))
+        with _CERT_CACHE_LOCK:
+            _CERT_CACHE["certs"] = certs
+            _CERT_CACHE["expires_at"] = time.time() + ttl
+        return certs
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.warning("Failed to refresh Firebase public certificates (%s).", type(exc).__name__)
+        if stale_certs and not force_refresh:
+            return stale_certs
+        raise
 
 
 def _verify_backend_or_supabase_jwt(token: str, settings: Settings) -> tuple[dict, str]:
@@ -206,6 +226,9 @@ def _verify_firebase_id_token(token: str, settings: Settings, header: dict) -> d
     try:
         certs = _fetch_firebase_certs()
         cert_pem = certs.get(kid)
+        if not cert_pem and kid:
+            certs = _fetch_firebase_certs(force_refresh=True)
+            cert_pem = certs.get(kid)
         if not cert_pem:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
@@ -224,6 +247,22 @@ def _verify_firebase_id_token(token: str, settings: Settings, header: dict) -> d
         return claims
     except HTTPException:
         raise
+    except httpx.HTTPError as exc:
+        if settings.firebase_allow_unverified_offline_demo:
+            try:
+                unverified = jwt.decode(
+                    token,
+                    options={"verify_signature": False, "verify_aud": False, "verify_exp": False},
+                )
+                if unverified.get("sub") or unverified.get("user_id"):
+                    logger.warning("Verified Firebase JWT claims in offline demo mode (signature skipped).")
+                    return unverified
+            except Exception:
+                pass
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Identity verification service temporarily unavailable. Please retry.",
+        ) from exc
     except Exception as exc:
         if settings.firebase_allow_unverified_offline_demo:
             try:
@@ -373,4 +412,13 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             )
 
         window.append(now)
+
+        # Prevent unbounded memory growth from stale client IP buckets in long-running containers
+        if len(self._hits) > 1000:
+            stale_hosts = [
+                host for host, hits in self._hits.items() if not hits or (now - hits[-1] > 60.0)
+            ]
+            for host in stale_hosts:
+                self._hits.pop(host, None)
+
         return await call_next(request)

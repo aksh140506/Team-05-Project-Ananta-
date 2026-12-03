@@ -19,10 +19,21 @@ app/build/
 
 # Secrets & Keystores
 .env
+.env.*
+**/.env
+**/.env.*
+!.env.example
+!backend/.env.example
 *.jks
 *.keystore
 debug.keystore
 debug.keystore.base64
+*.pem
+*.p12
+*.key
+*-firebase-adminsdk-*.json
+serviceAccountKey.json
+service-account*.json
 
 # AI Studio Platform Runtime & Artifacts (kept locally for cloud builds, excluded from GitHub)
 .aistudio/
@@ -36,8 +47,14 @@ __pycache__/
 venv/
 .pytest_cache/
 backend/.env
+backend/.env.*
+!backend/.env.example
 backend/*.db
+backend/*.sqlite
 backend/*.sqlite3
+*.db
+*.sqlite
+*.sqlite3
 gemma_training/outputs/
 gemma_training/*.bin
 gemma_training/*.task

@@ -1,3 +1,4 @@
+import logging
 import math
 from datetime import datetime, timezone
 from typing import List, Optional
@@ -8,6 +9,8 @@ from app.core.config import Settings
 from app.core.security import sanitize_text_input
 from app.db.models import AuditLogORM, FacilityORM
 from app.schemas.contracts import RemoteFacilityDto
+
+logger = logging.getLogger("banksathi.geo")
 
 
 def haversine_meters(lat1: float, lon1: float, lat2: float, lon2: float) -> int:
@@ -82,9 +85,13 @@ def find_nearby_facilities(
                 rows = db.query(FacilityORM).filter(FacilityORM.id.in_(matched_ids)).all()
                 dtos = [facility_to_dto(r, lat, lon) for r in rows]
                 return sorted(dtos, key=lambda item: item.distance_meters)
-        except Exception:
-            # Gracefully fall through to ORM Haversine if PostGIS extension isn't active yet
-            pass
+        except Exception as exc:
+            # Roll back failed PostGIS statement so PostgreSQL session stays usable for ORM fallback
+            db.rollback()
+            logger.warning(
+                "PostGIS ST_DWithin query failed (%s); falling back to Haversine ORM lookup.",
+                type(exc).__name__,
+            )
 
     query = db.query(FacilityORM).filter(FacilityORM.is_active.is_(True))
     if district_code:

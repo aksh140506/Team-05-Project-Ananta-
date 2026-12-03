@@ -6,7 +6,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.core.config import Settings, get_settings
-from app.core.logging_config import RequestTimingLoggingMiddleware, configure_logging
+from app.core.logging_config import (
+    RequestTimingLoggingMiddleware,
+    configure_logging,
+    redact_sensitive_log_text,
+)
 from app.core.security import RateLimitMiddleware
 from app.db.database import Base, SessionLocal, engine
 from app.db.seed import seed_database_if_empty
@@ -21,6 +25,10 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
+        startup_warnings = settings.validate_production_settings()
+        for warn_msg in startup_warnings:
+            logger.warning("Production configuration notice: %s", warn_msg)
+
         Base.metadata.create_all(bind=engine)
         db = SessionLocal()
         try:
@@ -28,10 +36,15 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
         finally:
             db.close()
         logger.info(
-            "BankSathi backend ready (database_mode=%s)",
+            "BankSathi backend ready (env=%s database_mode=%s)",
+            "production" if settings.is_production else settings.app_env,
             "postgresql_postgis" if settings.is_postgres else "sqlite_local",
         )
-        yield
+        try:
+            yield
+        finally:
+            engine.dispose()
+            logger.info("BankSathi backend database pool disposed cleanly.")
 
     app = FastAPI(
         title=settings.app_name,
@@ -77,8 +90,24 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
         )
 
     @app.exception_handler(Exception)
-    async def unhandled_exception_handler(_: Request, exc: Exception):
-        logger.exception("Unhandled error in BankSathi API: %s", exc)
+    async def unhandled_exception_handler(request: Request, exc: Exception):
+        safe_msg = redact_sensitive_log_text(str(exc))
+        if settings.is_production:
+            logger.error(
+                "Unhandled %s on %s %s: %s",
+                type(exc).__name__,
+                request.method,
+                request.url.path,
+                safe_msg,
+            )
+        else:
+            logger.exception(
+                "Unhandled %s on %s %s: %s",
+                type(exc).__name__,
+                request.method,
+                request.url.path,
+                safe_msg,
+            )
         return JSONResponse(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             content={
@@ -98,3 +127,16 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
 
 
 app = create_app()
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    _runtime_settings = get_settings()
+    uvicorn.run(
+        "app.main:app",
+        host=_runtime_settings.host,
+        port=_runtime_settings.port,
+        proxy_headers=True,
+        forwarded_allow_ips="*",
+    )

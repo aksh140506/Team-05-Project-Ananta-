@@ -1,4 +1,6 @@
 import json
+import logging
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.db.models import (
@@ -9,6 +11,8 @@ from app.db.models import (
     UserRoleORM,
     VerifiedDocORM,
 )
+
+logger = logging.getLogger("banksathi.seed")
 
 
 def seed_database_if_empty(db: Session) -> None:
@@ -358,4 +362,9 @@ def seed_database_if_empty(db: Session) -> None:
             ]
         )
 
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        # Concurrent container startup on a fresh DB may race on initial seed rows
+        db.rollback()
+        logger.info("Initial seed already committed by another startup process; continuing cleanly.")
